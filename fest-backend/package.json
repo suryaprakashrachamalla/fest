@@ -16,6 +16,7 @@
     "certificates": "bun src/lib/sendCertificates.ts"
   },
   "dependencies": {
+    "@napi-rs/canvas": "0.1.80",
     "@prisma/adapter-pg": "7.10.0",
     "@prisma/client": "7.10.0",
     "bcrypt": "^6.0.0",

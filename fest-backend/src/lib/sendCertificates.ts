@@ -7,10 +7,15 @@
 // Options: --env <file> (default .env.production, for the GMAIL_* / SMTP_* settings), --only <email> (one winner).
 //
 // winners.csv has a header row with these columns (paths are relative to the CSV's folder):
-//   name,email,position,event,certificate,preview
-//   Jaisika Pradhan,jaisika@example.com,1st Place,VYOM 24-Hour Hackathon (AI/ML Track),certificates/jaisika.jpg,
-// certificate is a .jpg, .png or .pdf. A JPG/PNG is attached as a one-page PDF and shown in the email; for a PDF,
-// the email shows preview (an image), or an image next to it with the same name, when there is one.
+//   name,email,position,event,template,certificate_name,certificate,preview
+//   Jaisika Pradhan,jaisika@example.com,1st Place,VYOM 24-Hour Hackathon (AI/ML Track),hackathon-aiml-1st.jpg,,,
+// Give each row a template or a certificate:
+//  - template: a .jpg/.png certificate for that event and place. The winner's name is written on the name line
+//    (whatever name is already there is painted over, so any winner's certificate works as a template).
+//    certificate_name is the name printed on it; it defaults to name.
+//  - certificate: a ready-made .jpg, .png or .pdf, sent as is. For a PDF, the email shows preview (an image),
+//    or an image next to it with the same name, when there is one.
+// Either way the winner gets a one-page PDF attached and the certificate shown in the email.
 //
 // --send records every delivered email in <winners.csv>.sent.log and skips those on the next run, so it is safe to
 // re-run after a failure.
@@ -19,12 +24,28 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 import { PDFDocument } from "pdf-lib";
+import { createCanvas, GlobalFonts, loadImage } from "@napi-rs/canvas";
 import { mailConfigured, sendMail, type MailMessage } from "./mailer.ts";
 
 const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../public");
 const SEND_GAP_MS = 1500;
+const FONT_FILE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../assets/fonts/Montserrat.ttf");
 
-type Winner = { name: string; email: string; position: string; event: string; certificate: string; preview: string };
+// Where the name goes on the SHOURYA'26 certificate, as fractions of the image size (measured on the 1600×1131
+// certificate): the white strip above the name line, the text centre and baseline, and the cap height.
+const NAME_AREA = { left: 0.36, right: 0.66, top: 0.488, bottom: 0.53 };
+const NAME_TEXT = { centerX: 0.497, baseline: 0.5208, capHeight: 0.0221, maxWidth: 0.55, color: "#1f1d1e" };
+
+type Winner = {
+    name: string;
+    email: string;
+    position: string;
+    event: string;
+    template: string;
+    certificateName: string;
+    certificate: string;
+    preview: string;
+};
 type Image = { content: Buffer; contentType: string };
 
 function escapeHtml(value: string) {
@@ -58,24 +79,34 @@ function readWinners(csvFile: string): Winner[] {
     const [header, ...rows] = parseCsv(fs.readFileSync(csvFile, "utf8").replace(/^﻿/, ""));
     if (!header) throw new Error(`${csvFile} is empty`);
     const columns = header.map((h) => h.trim().toLowerCase());
-    for (const required of ["name", "email", "position", "event", "certificate"]) {
+    for (const required of ["name", "email", "position", "event"]) {
         if (!columns.includes(required)) throw new Error(`${csvFile} needs a "${required}" column`);
+    }
+    if (!columns.includes("template") && !columns.includes("certificate")) {
+        throw new Error(`${csvFile} needs a "template" or "certificate" column`);
     }
     const dir = path.dirname(csvFile);
     return rows.map((cells, i) => {
         const get = (key: string) => (cells[columns.indexOf(key)] ?? "").trim();
+        const file = (key: string) => get(key) && path.resolve(dir, get(key));
         const winner = {
             name: get("name"),
             email: get("email"),
             position: get("position"),
             event: get("event"),
-            certificate: get("certificate") && path.resolve(dir, get("certificate")),
-            preview: get("preview") && path.resolve(dir, get("preview")),
+            template: file("template"),
+            certificateName: get("certificate_name") || get("name"),
+            certificate: file("certificate"),
+            preview: file("preview"),
         };
-        const missing = (["name", "email", "position", "event", "certificate"] as const).filter((k) => !winner[k]);
+        const missing = (["name", "email", "position", "event"] as const).filter((k) => !winner[k]);
         if (missing.length) throw new Error(`Row ${i + 2}: missing ${missing.join(", ")}`);
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(winner.email)) throw new Error(`Row ${i + 2}: "${winner.email}" isn't an email`);
-        if (!fs.existsSync(winner.certificate)) throw new Error(`Row ${i + 2}: certificate file not found: ${winner.certificate}`);
+        if (!winner.template && !winner.certificate) throw new Error(`Row ${i + 2}: give a template or a certificate`);
+        for (const f of [winner.template, winner.certificate, winner.preview].filter(Boolean)) {
+            if (!fs.existsSync(f)) throw new Error(`Row ${i + 2}: file not found: ${f}`);
+        }
+        if (winner.template && !imageType(winner.template)) throw new Error(`Row ${i + 2}: the template must be a .jpg or .png`);
         return winner;
     });
 }
@@ -104,7 +135,38 @@ async function imageToPdf(image: Image) {
     return Buffer.from(await pdf.save());
 }
 
+// The template with the winner's name written on the name line, as a JPEG.
+async function writeName(template: string, name: string): Promise<Image> {
+    if (!GlobalFonts.has("Montserrat")) GlobalFonts.registerFromPath(FONT_FILE, "Montserrat");
+    const img = await loadImage(fs.readFileSync(template));
+    const { width: w, height: h } = img;
+    const canvas = createCanvas(w, h);
+    const g = canvas.getContext("2d");
+    g.drawImage(img, 0, 0);
+    g.fillStyle = "#ffffff";
+    g.fillRect(NAME_AREA.left * w, NAME_AREA.top * h, (NAME_AREA.right - NAME_AREA.left) * w, (NAME_AREA.bottom - NAME_AREA.top) * h);
+    const text = name.toUpperCase();
+    // Montserrat's capital letters are 0.7 of the font size.
+    let size = (NAME_TEXT.capHeight * h) / 0.7;
+    g.font = `${size}px Montserrat`;
+    const widest = NAME_TEXT.maxWidth * w;
+    const measured = g.measureText(text).width;
+    if (measured > widest) g.font = `${(size *= widest / measured)}px Montserrat`;
+    // A wider name needs more of the strip cleared.
+    const half = Math.min(g.measureText(text).width, widest) / 2 + size * 0.3;
+    g.fillRect(NAME_TEXT.centerX * w - half, NAME_AREA.top * h, half * 2, (NAME_AREA.bottom - NAME_AREA.top) * h);
+    g.fillStyle = NAME_TEXT.color;
+    g.textAlign = "center";
+    g.textBaseline = "alphabetic";
+    g.fillText(text, NAME_TEXT.centerX * w, NAME_TEXT.baseline * h);
+    return { content: Buffer.from(await canvas.encode("jpeg", 92)), contentType: "image/jpeg" };
+}
+
 async function certificateFiles(winner: Winner) {
+    if (winner.template) {
+        const image = await writeName(winner.template, winner.certificateName);
+        return { pdf: await imageToPdf(image), image };
+    }
     if (imageType(winner.certificate)) {
         const image = readImage(winner.certificate);
         return { pdf: await imageToPdf(image), image };
