@@ -4,7 +4,9 @@
 //   bun run certificates -- <winners.csv> --test you@gmail.com  sends every email to that address instead of the winner
 //   bun run certificates -- <winners.csv> --send                sends to the winners
 //
-// Options: --env <file> (default .env.production, for the GMAIL_* / SMTP_* settings), --only <email> (one winner).
+// Options: --env <file> (default .env.production, for the GMAIL_* / SMTP_* settings), --only <email> (one winner),
+// --font <name> (the font for the name on every certificate, over the font column: montserrat, the default and the
+// templates' own font; cinzel; playfair; or script).
 //
 // winners.csv has a header row with these columns (paths are relative to the CSV's folder):
 //   name,email,position,event,template,certificate_name,certificate,preview
@@ -30,7 +32,17 @@ import { mailConfigured, sendMail, type MailMessage } from "./mailer.ts";
 
 const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../public");
 const SEND_GAP_MS = 1500;
-const FONT_FILE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../assets/fonts/Montserrat.ttf");
+const FONT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../assets/fonts");
+
+// Fonts for the name on the certificate (the font column, or --font). scale is the height of the name's capital
+// letters compared with the sample name on the template; upper prints the name in capitals.
+const FONTS = {
+    montserrat: { file: "Montserrat.ttf", family: "Montserrat", upper: true, scale: 1 },
+    cinzel: { file: "Cinzel.ttf", family: "Cinzel", upper: true, scale: 1.15 },
+    playfair: { file: "PlayfairDisplay.ttf", family: "Playfair Display", upper: false, scale: 1.3 },
+    script: { file: "GreatVibes.ttf", family: "Great Vibes", upper: false, scale: 1.9 },
+};
+type FontName = keyof typeof FONTS;
 
 const NAME_COLOR = "#1f1d1e";
 
@@ -41,6 +53,7 @@ type Winner = {
     event: string;
     template: string;
     certificateName: string;
+    font: FontName;
     certificate: string;
     preview: string;
 };
@@ -94,6 +107,7 @@ function readWinners(csvFile: string): Winner[] {
             event: get("event"),
             template: file("template"),
             certificateName: get("certificate_name") || get("name"),
+            font: (option("--font") || get("font") || "montserrat").toLowerCase() as FontName,
             certificate: file("certificate"),
             preview: file("preview"),
         };
@@ -104,6 +118,7 @@ function readWinners(csvFile: string): Winner[] {
         for (const f of [winner.template, winner.certificate, winner.preview].filter(Boolean)) {
             if (!fs.existsSync(f)) throw new Error(`Row ${i + 2}: file not found: ${f}`);
         }
+        if (!(winner.font in FONTS)) throw new Error(`Row ${i + 2}: font must be one of ${Object.keys(FONTS).join(", ")}`);
         if (winner.template && !imageType(winner.template)) throw new Error(`Row ${i + 2}: the template must be a .jpg or .png`);
         return winner;
     });
@@ -176,7 +191,7 @@ function findNameSlot(data: Uint8ClampedArray, w: number, h: number) {
     const bottom = y;
     if (!ink(bottom)) {
         // A blank template: put the name a little above the rule.
-        return { center, maxWidth, baseline: ruleY - Math.round(h * 0.026), capHeight: Math.round(h * 0.025), clear: undefined };
+        return { ruleY, center, maxWidth, baseline: ruleY - Math.round(h * 0.026), capHeight: Math.round(h * 0.025), clear: undefined };
     }
     let top = y;
     let l = w;
@@ -192,12 +207,13 @@ function findNameSlot(data: Uint8ClampedArray, w: number, h: number) {
         l = Math.min(l, row.l);
         r = Math.max(r, row.r);
     }
-    return { center, maxWidth, baseline: bottom + 1, capHeight: bottom - top + 1, clear: { l, r } };
+    return { ruleY, center, maxWidth, baseline: bottom + 1, capHeight: bottom - top + 1, clear: { l, r } };
 }
 
 // The template with the winner's name written on the name line, as a JPEG.
-async function writeName(template: string, name: string): Promise<Image> {
-    if (!GlobalFonts.has("Montserrat")) GlobalFonts.registerFromPath(FONT_FILE, "Montserrat");
+async function writeName(template: string, name: string, fontName: FontName): Promise<Image> {
+    const font = FONTS[fontName];
+    if (!GlobalFonts.has(font.family)) GlobalFonts.registerFromPath(path.join(FONT_DIR, font.file), font.family);
     const img = await loadImage(fs.readFileSync(template));
     const { width: w, height: h } = img;
     const canvas = createCanvas(w, h);
@@ -211,25 +227,29 @@ async function writeName(template: string, name: string): Promise<Image> {
     const paper = g.getImageData(Math.max(0, Math.round((slot.clear?.l ?? slot.center) - pad * 2)), top, 1, 1).data;
     g.fillStyle = `rgb(${paper[0]},${paper[1]},${paper[2]})`;
     if (slot.clear) g.fillRect(slot.clear.l - pad, top, slot.clear.r - slot.clear.l + pad * 2, height);
-    const text = name.toUpperCase();
-    // Montserrat's capital letters are 0.7 of the font size.
-    let size = slot.capHeight / 0.7;
-    g.font = `${size}px Montserrat`;
+    const text = font.upper ? name.toUpperCase() : name;
+    // Size the font so its capital letters are font.scale times the sample name's.
+    g.font = `100px "${font.family}"`;
+    let size = (100 * slot.capHeight * font.scale) / g.measureText("H").actualBoundingBoxAscent;
+    g.font = `${size}px "${font.family}"`;
     const measured = g.measureText(text).width;
-    if (measured > slot.maxWidth) g.font = `${(size *= slot.maxWidth / measured)}px Montserrat`;
+    if (measured > slot.maxWidth) g.font = `${(size *= slot.maxWidth / measured)}px "${font.family}"`;
     // A wider name than the old one needs more of the line cleared.
     const half = Math.min(measured, slot.maxWidth) / 2 + pad;
     g.fillRect(slot.center - half, top, half * 2, height);
+    // Keep tails of letters like g and y off the rule.
+    const metrics = g.measureText(text);
+    const baseline = Math.min(slot.baseline, slot.ruleY - metrics.actualBoundingBoxDescent - slot.capHeight * 0.25);
     g.fillStyle = NAME_COLOR;
     g.textAlign = "center";
     g.textBaseline = "alphabetic";
-    g.fillText(text, slot.center, slot.baseline);
+    g.fillText(text, slot.center, baseline);
     return { content: Buffer.from(await canvas.encode("jpeg", 92)), contentType: "image/jpeg" };
 }
 
 async function certificateFiles(winner: Winner) {
     if (winner.template) {
-        const image = await writeName(winner.template, winner.certificateName);
+        const image = await writeName(winner.template, winner.certificateName, winner.font);
         return { pdf: await imageToPdf(image), image };
     }
     if (imageType(winner.certificate)) {
@@ -357,9 +377,9 @@ function option(name: string) {
 }
 
 async function main() {
-    const csvArg = process.argv.slice(2).find((a, i, all) => !a.startsWith("--") && !["--env", "--test", "--only"].includes(all[i - 1]));
+    const csvArg = process.argv.slice(2).find((a, i, all) => !a.startsWith("--") && !["--env", "--test", "--only", "--font"].includes(all[i - 1]));
     if (!csvArg) {
-        console.error("Usage: bun run certificates -- <winners.csv> [--test you@gmail.com | --send] [--only <email>] [--env .env.production]");
+        console.error("Usage: bun run certificates -- <winners.csv> [--test you@gmail.com | --send] [--only <email>] [--font montserrat|cinzel|playfair|script] [--env .env.production]");
         process.exit(1);
     }
     const csvFile = path.resolve(csvArg);
