@@ -1,4 +1,4 @@
-// Emails winners their certificate of merit through the SHOURYA'26 Gmail sender (src/lib/mailer.ts).
+// Emails winners (and workshop attendees) their certificate through the SHOURYA'26 Gmail sender (src/lib/mailer.ts).
 //
 //   bun run certificates -- <winners.csv>                       preview only: writes the emails as HTML files, sends nothing
 //   bun run certificates -- <winners.csv> --test you@gmail.com  sends every email to that address instead of the winner
@@ -12,6 +12,7 @@
 // Give each row a template or a certificate:
 //  - template: a .jpg/.png certificate for that event and place. The winner's name is written on the name line
 //    (whatever name is already there is painted over, so any winner's certificate works as a template).
+//    For workshop attendees, set position to Participation: they get the thank-you email instead.
 //    certificate_name is the name printed on it; it defaults to name.
 //  - certificate: a ready-made .jpg, .png or .pdf, sent as is. For a PDF, the email shows preview (an image),
 //    or an image next to it with the same name, when there is one.
@@ -31,10 +32,7 @@ const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".
 const SEND_GAP_MS = 1500;
 const FONT_FILE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../assets/fonts/Montserrat.ttf");
 
-// Where the name goes on the SHOURYA'26 certificate, as fractions of the image size (measured on the 1600×1131
-// certificate): the white strip above the name line, the text centre and baseline, and the cap height.
-const NAME_AREA = { left: 0.36, right: 0.66, top: 0.488, bottom: 0.53 };
-const NAME_TEXT = { centerX: 0.497, baseline: 0.5208, capHeight: 0.0221, maxWidth: 0.55, color: "#1f1d1e" };
+const NAME_COLOR = "#1f1d1e";
 
 type Winner = {
     name: string;
@@ -131,8 +129,70 @@ async function imageToPdf(image: Image) {
     const width = 842;
     const height = (embedded.height / embedded.width) * width;
     pdf.addPage([width, height]).drawImage(embedded, { x: 0, y: 0, width, height });
-    pdf.setTitle("SHOURYA'26 Certificate of Merit");
+    pdf.setTitle("SHOURYA'26 Certificate");
     return Buffer.from(await pdf.save());
+}
+
+// Finds where the name goes on a certificate: the long rule under it, and the name already printed on the rule
+// (the sample name on a template, or another winner's), so templates of any layout or size work.
+function findNameSlot(data: Uint8ClampedArray, w: number, h: number) {
+    const dark = (x: number, y: number) => {
+        const i = (y * w + x) * 4;
+        return data[i] + data[i + 1] + data[i + 2] < 300;
+    };
+    // The rule: the first row in the middle of the page with a dark run over 40% of the width.
+    let rule: { y: number; left: number; right: number } | undefined;
+    for (let y = Math.round(h * 0.35); y < h * 0.8 && !rule; y++) {
+        let start = -1;
+        for (let x = 0; x <= w; x++) {
+            if (x < w && dark(x, y)) {
+                if (start < 0) start = x;
+            } else {
+                if (start >= 0 && x - start > w * 0.4) rule = { y, left: start, right: x - 1 };
+                start = -1;
+            }
+        }
+    }
+    if (!rule) throw new Error("Couldn't find the name line on the certificate template");
+    const { y: ruleY, left, right } = rule;
+    const center = (left + right) / 2;
+    const maxWidth = (right - left) * 0.95;
+    // Ink between the rule's ends, keeping clear of the end diamonds.
+    const inset = Math.round(w * 0.03);
+    const ink = (y: number) => {
+        let l = -1;
+        let r = -1;
+        for (let x = left + inset; x <= right - inset; x++) {
+            if (dark(x, y)) {
+                if (l < 0) l = x;
+                r = x;
+            }
+        }
+        return l < 0 ? undefined : { l, r };
+    };
+    // Going up from the rule: blank space, then the printed name, then a gap above it.
+    let y = ruleY - 1;
+    while (y > ruleY - h * 0.08 && !ink(y)) y--;
+    const bottom = y;
+    if (!ink(bottom)) {
+        // A blank template: put the name a little above the rule.
+        return { center, maxWidth, baseline: ruleY - Math.round(h * 0.026), capHeight: Math.round(h * 0.025), clear: undefined };
+    }
+    let top = y;
+    let l = w;
+    let r = 0;
+    for (let gap = 0; y > ruleY - h * 0.15 && gap <= 2; y--) {
+        const row = ink(y);
+        if (!row) {
+            gap++;
+            continue;
+        }
+        gap = 0;
+        top = y;
+        l = Math.min(l, row.l);
+        r = Math.max(r, row.r);
+    }
+    return { center, maxWidth, baseline: bottom + 1, capHeight: bottom - top + 1, clear: { l, r } };
 }
 
 // The template with the winner's name written on the name line, as a JPEG.
@@ -143,22 +203,27 @@ async function writeName(template: string, name: string): Promise<Image> {
     const canvas = createCanvas(w, h);
     const g = canvas.getContext("2d");
     g.drawImage(img, 0, 0);
-    g.fillStyle = "#ffffff";
-    g.fillRect(NAME_AREA.left * w, NAME_AREA.top * h, (NAME_AREA.right - NAME_AREA.left) * w, (NAME_AREA.bottom - NAME_AREA.top) * h);
+    const slot = findNameSlot(g.getImageData(0, 0, w, h).data, w, h);
+    const pad = Math.ceil(slot.capHeight * 0.4);
+    const top = slot.baseline - slot.capHeight - pad;
+    const height = slot.capHeight + pad * 2;
+    // Paint over the old name with the paper colour just left of it.
+    const paper = g.getImageData(Math.max(0, Math.round((slot.clear?.l ?? slot.center) - pad * 2)), top, 1, 1).data;
+    g.fillStyle = `rgb(${paper[0]},${paper[1]},${paper[2]})`;
+    if (slot.clear) g.fillRect(slot.clear.l - pad, top, slot.clear.r - slot.clear.l + pad * 2, height);
     const text = name.toUpperCase();
     // Montserrat's capital letters are 0.7 of the font size.
-    let size = (NAME_TEXT.capHeight * h) / 0.7;
+    let size = slot.capHeight / 0.7;
     g.font = `${size}px Montserrat`;
-    const widest = NAME_TEXT.maxWidth * w;
     const measured = g.measureText(text).width;
-    if (measured > widest) g.font = `${(size *= widest / measured)}px Montserrat`;
-    // A wider name needs more of the strip cleared.
-    const half = Math.min(g.measureText(text).width, widest) / 2 + size * 0.3;
-    g.fillRect(NAME_TEXT.centerX * w - half, NAME_AREA.top * h, half * 2, (NAME_AREA.bottom - NAME_AREA.top) * h);
-    g.fillStyle = NAME_TEXT.color;
+    if (measured > slot.maxWidth) g.font = `${(size *= slot.maxWidth / measured)}px Montserrat`;
+    // A wider name than the old one needs more of the line cleared.
+    const half = Math.min(measured, slot.maxWidth) / 2 + pad;
+    g.fillRect(slot.center - half, top, half * 2, height);
+    g.fillStyle = NAME_COLOR;
     g.textAlign = "center";
     g.textBaseline = "alphabetic";
-    g.fillText(text, NAME_TEXT.centerX * w, NAME_TEXT.baseline * h);
+    g.fillText(text, slot.center, slot.baseline);
     return { content: Buffer.from(await canvas.encode("jpeg", 92)), contentType: "image/jpeg" };
 }
 
@@ -181,20 +246,41 @@ function pdfName(winner: Winner) {
     return `Shourya2026-Certificate-${winner.name.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "")}.pdf`;
 }
 
+// A position like "Participation" gets the thank-you email for attendees; anything else is a winner.
+function isParticipation(winner: Winner) {
+    return /participat/i.test(winner.position);
+}
+
 export function certificateEmail(winner: Winner, hasPreview: boolean) {
     const h = { name: escapeHtml(winner.name), position: escapeHtml(winner.position), event: escapeHtml(winner.event) };
+    const participation = isParticipation(winner);
     const gold = "#f3d27a";
     const serif = "Georgia,'Times New Roman',serif";
     const strong = (value: string) => `<strong style="color:${gold}">${value}</strong>`;
     const preview = hasPreview
-        ? `<img src="cid:certificate" width="440" alt="Your certificate of merit" style="display:block;width:100%;max-width:440px;height:auto;margin:0 auto 16px;border:0">`
+        ? `<img src="cid:certificate" width="440" alt="Your certificate" style="display:block;width:100%;max-width:440px;height:auto;margin:0 auto 16px;border:0">`
         : "";
+    const copy = participation
+        ? {
+              subject: `Your Shourya 2026 certificate of participation | ${winner.event}`,
+              kicker: "THANK YOU FOR JOINING US",
+              headline: "You were part of Shourya.",
+              badge: "CERTIFICATE OF PARTICIPATION",
+              opening: `Dear ${winner.name}, thank you for attending the ${winner.event} at Shourya 2026. Your curiosity and enthusiasm made the session what it was, and we hope what you learned stays with you and helps you build what comes next.`,
+              openingHtml: `Dear ${strong(h.name)}, thank you for attending the ${strong(h.event)} at Shourya 2026. Your curiosity and enthusiasm made the session what it was, and we hope what you learned stays with you and helps you build what comes next.`,
+          }
+        : {
+              subject: `Your Shourya 2026 certificate | ${winner.position}, ${winner.event}`,
+              kicker: "CONGRATULATIONS",
+              headline: "You made Shourya shine.",
+              badge: h.position.toUpperCase(),
+              opening: `Congratulations, ${winner.name}! Your ${winner.position} in ${winner.event} at Shourya 2026 was earned with real skill and effort, and the whole organising team is proud of what you achieved.`,
+              openingHtml: `Congratulations, ${strong(h.name)}! Your ${strong(h.position)} in ${strong(h.event)} at Shourya 2026 was earned with real skill and effort, and the whole organising team is proud of what you achieved.`,
+          };
     return {
-        subject: `Your Shourya 2026 certificate | ${winner.position}, ${winner.event}`,
+        subject: copy.subject,
         text: [
-            `Congratulations, ${winner.name}!`,
-            "",
-            `Your ${winner.position} in ${winner.event} at Shourya 2026 was earned with real skill and effort, and the whole organising team is proud of what you achieved.`,
+            copy.opening,
             "",
             "We also owe you an apology. Your certificate has reached you later than promised, because of circumstances beyond our control. We know you were waiting, and we are sorry for the delay and grateful for your patience.",
             "",
@@ -213,18 +299,18 @@ export function certificateEmail(winner: Winner, hasPreview: boolean) {
 <img src="cid:shourya-logo" width="440" alt="Shourya" style="display:block;width:100%;max-width:440px;height:auto;margin:0 auto;border:0">
 <div style="margin:18px 0 0;font-size:12px;letter-spacing:4px;color:#e9dcc0">SANGAMAM 2K26 &nbsp;|&nbsp; MVSREC &nbsp;|&nbsp; 16–17 OCTOBER 2026</div>
 <div style="width:70px;height:1px;background:#d9a93f;margin:28px auto 22px;line-height:1px;font-size:1px">&nbsp;</div>
-<div style="font-size:11px;letter-spacing:4px;color:#d9a93f">CONGRATULATIONS</div>
-<h1 style="margin:10px 0 22px;font-family:${serif};font-size:28px;line-height:1.25;font-weight:bold;color:${gold}">You made Shourya shine.</h1>
+<div style="font-size:11px;letter-spacing:4px;color:#d9a93f">${copy.kicker}</div>
+<h1 style="margin:10px 0 22px;font-family:${serif};font-size:28px;line-height:1.25;font-weight:bold;color:${gold}">${copy.headline}</h1>
 </td></tr>
 <tr><td style="padding:0 28px">
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#141016;border:1px solid #8a6d2b">
 <tr><td style="padding:20px 16px;text-align:center">
-<div style="font-size:24px;font-weight:bold;letter-spacing:5px;color:${gold}">${h.position.toUpperCase()}</div>
+<div style="font-size:${participation ? 18 : 24}px;font-weight:bold;letter-spacing:${participation ? 3 : 5}px;color:${gold}">${copy.badge}</div>
 <div style="margin-top:8px;font-size:13px;color:#efe6d2">${h.event}</div>
 </td></tr></table>
 </td></tr>
 <tr><td style="padding:24px 28px 0;font-size:15px;line-height:1.75;color:#e6dfd0">
-<p style="margin:0 0 16px">Congratulations, ${strong(h.name)}! Your ${strong(h.position)} in ${strong(h.event)} at Shourya 2026 was earned with real skill and effort, and the whole organising team is proud of what you achieved.</p>
+<p style="margin:0 0 16px">${copy.openingHtml}</p>
 <p style="margin:0 0 24px">We also owe you an apology. Your certificate has reached you later than promised, because of circumstances beyond our control. We know you were waiting, and we are sorry for the delay and grateful for your patience.</p>
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#120f0c;border:2px solid #6b5524">
 <tr><td style="padding:20px 18px;text-align:center">
