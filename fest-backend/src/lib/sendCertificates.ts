@@ -6,7 +6,7 @@
 //
 // Options: --env <file> (default .env.production, for the GMAIL_* / SMTP_* settings), --only <email> (one winner),
 // --font <name> (the font for the name on every certificate, over the font column: montserrat, the default and the
-// templates' own font; cinzel; playfair; or script).
+// templates' own font; cinzel, the default for the GitHub workshop; playfair; or script).
 //
 // winners.csv has a header row with these columns (paths are relative to the CSV's folder):
 //   name,email,position,event,template,certificate_name,certificate,preview
@@ -107,7 +107,8 @@ function readWinners(csvFile: string): Winner[] {
             event: get("event"),
             template: file("template"),
             certificateName: get("certificate_name") || get("name"),
-            font: (option("--font") || get("font") || "montserrat").toLowerCase() as FontName,
+            // The GitHub workshop certificates print the name in Cinzel; the rest keep the templates' Montserrat.
+            font: (option("--font") || get("font") || (/github/i.test(get("event")) ? "cinzel" : "montserrat")).toLowerCase() as FontName,
             certificate: file("certificate"),
             preview: file("preview"),
         };
