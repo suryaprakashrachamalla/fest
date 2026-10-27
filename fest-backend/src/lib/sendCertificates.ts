@@ -5,12 +5,15 @@
 //   bun run certificates -- <winners.csv> --send                sends to the winners
 //
 // Options: --env <file> (default .env.production, for the GMAIL_* / SMTP_* settings), --only <email> (one winner),
-// --font <name> (the font for the name on every certificate, over the font column: montserrat, the default and the
-// templates' own font; cinzel, the default for the GitHub workshop; playfair; or script).
+// --font <name> (the font for the name on every certificate, over the font column: cinzel, the default; montserrat,
+// the templates' own font; playfair; or script).
 //
 // winners.csv has a header row with these columns (paths are relative to the CSV's folder):
-//   name,email,position,event,template,certificate_name,certificate,preview
-//   Jaisika Pradhan,jaisika@example.com,1st Place,VYOM 24-Hour Hackathon (AI/ML Track),hackathon-aiml-1st.jpg,,,
+//   name,email,position,event,domain,team,template,certificate_name,certificate,preview
+//   Jaisika Pradhan,jaisika@example.com,1st Place,VYOM 24-Hour Hackathon,AI & Machine Learning,Deity,vyom-merit-template.jpg
+// domain and team are optional and go into the email. For the VYOM hackathon, team also rewrites the sentence under
+// the name on the certificate ("for securing 1st Place as part of Team Deity at VYOM ...", or the participation
+// wording), so one VYOM merit template and one participation template cover every place and team.
 // Give each row a template or a certificate:
 //  - template: a .jpg/.png certificate for that event and place. The winner's name is written on the name line
 //    (whatever name is already there is painted over, so any winner's certificate works as a template).
@@ -46,11 +49,23 @@ type FontName = keyof typeof FONTS;
 
 const NAME_COLOR = "#1f1d1e";
 
+// The sentence under the name on the VYOM certificates, rewritten with the team and place. **bold** marks bold words.
+const VYOM_TEXT = {
+    winner: (place: string, team: string) =>
+        `**for securing ${place} Place as part of Team ${team} at VYOM – 24-Hour Hackathon**, organised by the Department of Computer Science and Engineering under **SHOURYA ’26**, as part of **SANGAMAM 2K26**, the annual technical and cultural fest of MVSR Engineering College, held on 16th–17th October 2026. We congratulate them on their achievement and wish them continued success in their future endeavours.`,
+    participation: (team: string) =>
+        `for participating in **VYOM – 24-Hour Hackathon as part of Team ${team}**, organised by the Department of Computer Science and Engineering under **SHOURYA ’26**, as part of **SANGAMAM 2K26,** the annual technical and cultural fest of MVSR Engineering College, held on 16th–17th October 2026. We appreciate their enthusiasm and wish them success in their future endeavours.`,
+};
+const BODY_FONTS = { regular: { file: "Montserrat.ttf", family: "Montserrat" }, bold: { file: "Montserrat-Bold.ttf", family: "Montserrat Bold" } };
+const BODY_COLORS = { regular: "#3d3b3c", bold: "#2b292a" };
+
 type Winner = {
     name: string;
     email: string;
     position: string;
     event: string;
+    domain: string;
+    team: string;
     template: string;
     certificateName: string;
     font: FontName;
@@ -105,10 +120,11 @@ function readWinners(csvFile: string): Winner[] {
             email: get("email"),
             position: get("position"),
             event: get("event"),
+            domain: get("domain"),
+            team: get("team"),
             template: file("template"),
             certificateName: get("certificate_name") || get("name"),
-            // The GitHub workshop certificates print the name in Cinzel; the rest keep the templates' Montserrat.
-            font: (option("--font") || get("font") || (/github/i.test(get("event")) ? "cinzel" : "montserrat")).toLowerCase() as FontName,
+            font: (option("--font") || get("font") || "cinzel").toLowerCase() as FontName,
             certificate: file("certificate"),
             preview: file("preview"),
         };
@@ -120,6 +136,9 @@ function readWinners(csvFile: string): Winner[] {
             if (!fs.existsSync(f)) throw new Error(`Row ${i + 2}: file not found: ${f}`);
         }
         if (!(winner.font in FONTS)) throw new Error(`Row ${i + 2}: font must be one of ${Object.keys(FONTS).join(", ")}`);
+        if (winner.team && winner.template && !isVyom(winner)) {
+            throw new Error(`Row ${i + 2}: only the VYOM certificates have a team sentence to fill in; leave team empty`);
+        }
         if (winner.template && !imageType(winner.template)) throw new Error(`Row ${i + 2}: the template must be a .jpg or .png`);
         return winner;
     });
@@ -211,16 +230,137 @@ function findNameSlot(data: Uint8ClampedArray, w: number, h: number) {
     return { ruleY, center, maxWidth, baseline: bottom + 1, capHeight: bottom - top + 1, clear: { l, r } };
 }
 
-// The template with the winner's name written on the name line, as a JPEG.
-async function writeName(template: string, name: string, fontName: FontName): Promise<Image> {
-    const font = FONTS[fontName];
+function registerFont(font: { file: string; family: string }) {
     if (!GlobalFonts.has(font.family)) GlobalFonts.registerFromPath(path.join(FONT_DIR, font.file), font.family);
+}
+
+// The lines of text under the name line: each line's top, bottom, left and right, down to the first wide gap.
+function findBodyLines(data: Uint8ClampedArray, w: number, h: number, ruleY: number) {
+    const ink = (y: number) => {
+        let l = -1;
+        let r = -1;
+        for (let x = Math.round(w * 0.05); x < Math.round(w * 0.97); x++) {
+            const i = (y * w + x) * 4;
+            if (data[i] + data[i + 1] + data[i + 2] < 400) {
+                if (l < 0) l = x;
+                r = x;
+            }
+        }
+        return l < 0 ? undefined : { l, r };
+    };
+    let y = ruleY;
+    while (y < h && ink(y)) y++; // the rule itself
+    const lines: { top: number; bottom: number; l: number; r: number }[] = [];
+    let current: (typeof lines)[number] | undefined;
+    for (let gap = 0; y < h && gap < h * 0.04; y++) {
+        const row = ink(y);
+        if (!row) {
+            gap++;
+            if (current) lines.push(current), (current = undefined);
+            continue;
+        }
+        gap = 0;
+        if (!current) current = { top: y, bottom: y, l: row.l, r: row.r };
+        else (current.bottom = y), (current.l = Math.min(current.l, row.l)), (current.r = Math.max(current.r, row.r));
+    }
+    if (current) lines.push(current);
+    if (lines.length === 0) throw new Error("Couldn't find the text under the name line on the certificate template");
+    return lines;
+}
+
+// Replaces the text under the name line with text (in the template's size and spacing), centred and wrapped.
+function writeBody(g: CanvasContext, w: number, h: number, ruleY: number, text: string) {
+    registerFont(BODY_FONTS.regular);
+    registerFont(BODY_FONTS.bold);
+    const old = findBodyLines(g.getImageData(0, 0, w, h).data, w, h, ruleY);
+    const paper = g.getImageData(Math.round(w / 2), old[0].top - 3, 1, 1).data;
+    g.fillStyle = `rgb(${paper[0]},${paper[1]},${paper[2]})`;
+    for (const line of old) g.fillRect(line.l - 4, line.top - 4, line.r - line.l + 8, line.bottom - line.top + 8);
+
+    const pitch = old.length > 1 ? (old[old.length - 1].top - old[0].top) / (old.length - 1) : (old[0].bottom - old[0].top) * 2;
+    const left = Math.min(...old.map((l) => l.l));
+    const right = Math.max(...old.map((l) => l.r));
+    const center = (left + right) / 2;
+    // The tallest line runs from the top of letters like d to the bottom of letters like g.
+    const inkHeight = Math.max(...old.map((l) => l.bottom - l.top + 1));
+    const font = (bold: boolean, size: number) => `${size}px "${bold ? BODY_FONTS.bold.family : BODY_FONTS.regular.family}"`;
+    g.font = font(false, 100);
+    const probe = g.measureText("dg");
+    const ascent = probe.actualBoundingBoxAscent / 100;
+    let size = inkHeight / (ascent + probe.actualBoundingBoxDescent / 100);
+
+    // Words with their weight; ** toggles bold.
+    const words: { text: string; bold: boolean }[] = [];
+    text.split("**").forEach((part, i) => {
+        for (const word of part.split(" ")) {
+            if (!word) continue;
+            // Punctuation right after a bold run sticks to the last word.
+            if (/^[,.;:]/.test(word) && words.length && part.startsWith(word)) words[words.length - 1].text += word;
+            else words.push({ text: word, bold: i % 2 === 1 });
+        }
+    });
+    const wrap = (size: number) => {
+        const lines: (typeof words)[] = [[]];
+        let width = 0;
+        g.font = font(false, size);
+        const space = g.measureText(" ").width;
+        for (const word of words) {
+            g.font = font(word.bold, size);
+            const wordWidth = g.measureText(word.text).width;
+            if (width && width + space + wordWidth > right - left) lines.push([]), (width = 0);
+            width += (width ? space : 0) + wordWidth;
+            lines[lines.length - 1].push(word);
+        }
+        return lines;
+    };
+    // Keep the template's number of lines if a slightly smaller size allows it.
+    let lines = wrap(size);
+    for (let s = size; lines.length > old.length && s > size * 0.88; ) lines = wrap((s *= 0.98)), (size = s);
+    if (lines.length > old.length) lines = wrap((size = inkHeight / (ascent + probe.actualBoundingBoxDescent / 100)));
+
+    g.textAlign = "left";
+    g.textBaseline = "alphabetic";
+    lines.forEach((line, i) => {
+        g.font = font(false, size);
+        const space = g.measureText(" ").width;
+        const widths = line.map((word) => ((g.font = font(word.bold, size)), g.measureText(word.text).width));
+        let x = center - (widths.reduce((a, b) => a + b, 0) + space * (line.length - 1)) / 2;
+        const baseline = old[0].top + i * pitch + ascent * size;
+        line.forEach((word, j) => {
+            g.font = font(word.bold, size);
+            g.fillStyle = word.bold ? BODY_COLORS.bold : BODY_COLORS.regular;
+            g.fillText(word.text, x, baseline);
+            x += widths[j] + space;
+        });
+    });
+}
+
+type CanvasContext = ReturnType<ReturnType<typeof createCanvas>["getContext"]>;
+
+function isVyom(winner: Winner) {
+    return /vyom|hackathon/i.test(winner.event);
+}
+
+// "1st Place" → "1st", for the certificate sentence that already says "Place".
+function place(position: string) {
+    return position.replace(/\s*place\s*$/i, "").trim();
+}
+
+// The template with the winner's name written on the name line (and, for VYOM teams, the sentence under it), as a JPEG.
+async function writeName(template: string, winner: Winner): Promise<Image> {
+    const font = FONTS[winner.font];
+    registerFont(font);
+    const name = winner.certificateName;
     const img = await loadImage(fs.readFileSync(template));
     const { width: w, height: h } = img;
     const canvas = createCanvas(w, h);
     const g = canvas.getContext("2d");
     g.drawImage(img, 0, 0);
     const slot = findNameSlot(g.getImageData(0, 0, w, h).data, w, h);
+    if (winner.team) {
+        const text = isParticipation(winner) ? VYOM_TEXT.participation(winner.team) : VYOM_TEXT.winner(place(winner.position), winner.team);
+        writeBody(g, w, h, slot.ruleY, text);
+    }
     const pad = Math.ceil(slot.capHeight * 0.4);
     const top = slot.baseline - slot.capHeight - pad;
     const height = slot.capHeight + pad * 2;
@@ -250,7 +390,7 @@ async function writeName(template: string, name: string, fontName: FontName): Pr
 
 async function certificateFiles(winner: Winner) {
     if (winner.template) {
-        const image = await writeName(winner.template, winner.certificateName, winner.font);
+        const image = await writeName(winner.template, winner);
         return { pdf: await imageToPdf(image), image };
     }
     if (imageType(winner.certificate)) {
@@ -272,18 +412,39 @@ function isParticipation(winner: Winner) {
     return /participat/i.test(winner.position);
 }
 
+function strongHtml(value: string) {
+    return `<strong style="color:#f3d27a">${value}</strong>`;
+}
+
 export function certificateEmail(winner: Winner, hasPreview: boolean) {
-    const h = { name: escapeHtml(winner.name), position: escapeHtml(winner.position), event: escapeHtml(winner.event) };
+    // "VYOM 24-Hour Hackathon (AI & Machine Learning)" when the row has a domain.
+    const eventLabel = winner.domain ? `${winner.event} (${winner.domain})` : winner.event;
+    const h = { name: escapeHtml(winner.name), position: escapeHtml(winner.position), event: escapeHtml(eventLabel) };
+    const team = winner.team ? ` with Team ${winner.team}` : "";
+    const teamHtml = winner.team ? ` with Team ${strongHtml(escapeHtml(winner.team))}` : "";
+    const domain = winner.domain ? ` in the ${winner.domain} domain` : "";
+    const domainHtml = winner.domain ? ` in the ${strongHtml(escapeHtml(winner.domain))} domain` : "";
     const participation = isParticipation(winner);
+    // Hackathon teams spent 24 hours building; workshop attendees came to a session.
+    const hackathon = participation && Boolean(winner.team || isVyom(winner));
     const gold = "#f3d27a";
     const serif = "Georgia,'Times New Roman',serif";
-    const strong = (value: string) => `<strong style="color:${gold}">${value}</strong>`;
+    const strong = strongHtml;
     const preview = hasPreview
         ? `<img src="cid:certificate" width="440" alt="Your certificate" style="display:block;width:100%;max-width:440px;height:auto;margin:0 auto 16px;border:0">`
         : "";
-    const copy = participation
+    const copy = hackathon
         ? {
-              subject: `Your Shourya 2026 certificate of participation | ${winner.event}`,
+              subject: `Your Shourya 2026 certificate of participation | ${eventLabel}`,
+              kicker: "THANK YOU FOR BUILDING WITH US",
+              headline: "You were part of Shourya.",
+              badge: "CERTIFICATE OF PARTICIPATION",
+              opening: `Dear ${winner.name}, thank you for taking part in the ${winner.event}${team}${domain} at Shourya 2026. Twenty-four hours of building takes real commitment, and we hope the ideas, the late nights and the friendships stay with you and help you build what comes next.`,
+              openingHtml: `Dear ${strong(h.name)}, thank you for taking part in the ${strong(escapeHtml(winner.event))}${teamHtml}${domainHtml} at Shourya 2026. Twenty-four hours of building takes real commitment, and we hope the ideas, the late nights and the friendships stay with you and help you build what comes next.`,
+          }
+        : participation
+        ? {
+              subject: `Your Shourya 2026 certificate of participation | ${eventLabel}`,
               kicker: "THANK YOU FOR JOINING US",
               headline: "You were part of Shourya.",
               badge: "CERTIFICATE OF PARTICIPATION",
@@ -291,12 +452,12 @@ export function certificateEmail(winner: Winner, hasPreview: boolean) {
               openingHtml: `Dear ${strong(h.name)}, thank you for attending the ${strong(h.event)} at Shourya 2026. Your curiosity and enthusiasm made the session what it was, and we hope what you learned stays with you and helps you build what comes next.`,
           }
         : {
-              subject: `Your Shourya 2026 certificate | ${winner.position}, ${winner.event}`,
+              subject: `Your Shourya 2026 certificate | ${winner.position}, ${eventLabel}`,
               kicker: "CONGRATULATIONS",
               headline: "You made Shourya shine.",
               badge: h.position.toUpperCase(),
-              opening: `Congratulations, ${winner.name}! Your ${winner.position} in ${winner.event} at Shourya 2026 was earned with real skill and effort, and the whole organising team is proud of what you achieved.`,
-              openingHtml: `Congratulations, ${strong(h.name)}! Your ${strong(h.position)} in ${strong(h.event)} at Shourya 2026 was earned with real skill and effort, and the whole organising team is proud of what you achieved.`,
+              opening: `Congratulations, ${winner.name}! Your ${winner.position}${team}${domain ? `${domain} of` : " in"} the ${winner.event} at Shourya 2026 was earned with real skill and effort, and the whole organising team is proud of what you achieved.`,
+              openingHtml: `Congratulations, ${strong(h.name)}! Your ${strong(h.position)}${teamHtml}${domainHtml ? `${domainHtml} of` : " in"} the ${strong(escapeHtml(winner.event))} at Shourya 2026 was earned with real skill and effort, and the whole organising team is proud of what you achieved.`,
           };
     return {
         subject: copy.subject,
