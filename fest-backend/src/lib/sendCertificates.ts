@@ -11,6 +11,8 @@
 // winners.csv has a header row with these columns (paths are relative to the CSV's folder):
 //   name,email,position,event,domain,team,template,certificate_name,certificate,preview
 //   Jaisika Pradhan,jaisika@example.com,1st Place,VYOM 24-Hour Hackathon,AI & Machine Learning,Deity,vyom-merit-template.jpg
+// recipient_name (optional): the email goes to a teammate of a member who has no address of their own; email is the
+// teammate's address, and the email tells them whose certificate it is.
 // domain and team are optional and go into the email. For the VYOM hackathon, team also rewrites the sentence under
 // the name on the certificate ("for securing 1st Place as part of Team Deity at VYOM ...", or the participation
 // wording), so one VYOM merit template and one participation template cover every place and team.
@@ -68,6 +70,7 @@ type Winner = {
     team: string;
     template: string;
     certificateName: string;
+    recipientName: string;
     font: FontName;
     certificate: string;
     preview: string;
@@ -124,6 +127,7 @@ function readWinners(csvFile: string): Winner[] {
             team: get("team"),
             template: file("template"),
             certificateName: get("certificate_name") || get("name"),
+            recipientName: get("recipient_name"),
             font: (option("--font") || get("font") || "cinzel").toLowerCase() as FontName,
             certificate: file("certificate"),
             preview: file("preview"),
@@ -462,6 +466,9 @@ export function certificateEmail(winner: Winner, hasPreview: boolean) {
     return {
         subject: copy.subject,
         text: [
+            ...(winner.recipientName
+                ? [`Hi ${winner.recipientName}, we don't have an email address for your teammate ${winner.name}, so we're sending their certificate to you. Please pass it on to them.`, ""]
+                : []),
             copy.opening,
             "",
             "We also owe you an apology. Your certificate has reached you later than promised, because of circumstances beyond our control. We know you were waiting, and we are sorry for the delay and grateful for your patience.",
@@ -492,7 +499,11 @@ export function certificateEmail(winner: Winner, hasPreview: boolean) {
 </td></tr></table>
 </td></tr>
 <tr><td style="padding:24px 28px 0;font-size:15px;line-height:1.75;color:#e6dfd0">
-<p style="margin:0 0 16px">${copy.openingHtml}</p>
+${
+    winner.recipientName
+        ? `<p style="margin:0 0 18px;padding:12px 14px;border-left:3px solid #d9a93f;background:#141016;font-size:14px;line-height:1.6">Hi ${strong(escapeHtml(winner.recipientName))}, we don't have an email address for your teammate ${strong(h.name)}, so we're sending their certificate to you. Please pass it on to them.</p>`
+        : ""
+}<p style="margin:0 0 16px">${copy.openingHtml}</p>
 <p style="margin:0 0 24px">We also owe you an apology. Your certificate has reached you later than promised, because of circumstances beyond our control. We know you were waiting, and we are sorry for the delay and grateful for your patience.</p>
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#120f0c;border:2px solid #6b5524">
 <tr><td style="padding:20px 18px;text-align:center">
@@ -556,7 +567,10 @@ async function main() {
     if (winners.length === 0) throw new Error(only ? `No winner with email ${only}` : "No winners in the file");
 
     const logFile = `${csvFile}.sent.log`;
-    const key = (w: Winner) => `${w.email.toLowerCase()}|${w.event}|${w.position}`;
+    // The name is in the key so teammates' certificates sent to one address are told apart; older logs have no name.
+    const oldKey = (w: Winner) => `${w.email.toLowerCase()}|${w.event}|${w.position}`;
+    const key = (w: Winner) => `${oldKey(w)}|${w.name.toLowerCase()}`;
+    const isSent = (w: Winner) => sent.has(key(w)) || sent.has(oldKey(w));
     const sent = new Set(fs.existsSync(logFile) ? fs.readFileSync(logFile, "utf8").split(/\r?\n/).filter(Boolean) : []);
 
     if (!testTo && !send) {
@@ -565,7 +579,7 @@ async function main() {
         for (const w of winners) {
             const file = path.join(outDir, pdfName(w).replace(/\.pdf$/, ".html"));
             fs.writeFileSync(file, previewHtml(await buildMessage(w, w.email)));
-            console.log(`${sent.has(key(w)) ? "already sent  " : "would send    "}${w.email}  ${w.position}, ${w.event}  → ${file}`);
+            console.log(`${isSent(w) ? "already sent  " : "would send    "}${w.email}  ${w.position}, ${w.event}  → ${file}`);
         }
         console.log(`\nPreview only, nothing sent. Open the HTML files above, then use --test you@gmail.com or --send.`);
         return;
@@ -575,7 +589,7 @@ async function main() {
     let delivered = 0;
     let failed = 0;
     for (const w of winners) {
-        if (send && sent.has(key(w))) {
+        if (send && isSent(w)) {
             console.log(`skip (already sent)  ${w.email}`);
             continue;
         }
