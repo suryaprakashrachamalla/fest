@@ -506,7 +506,7 @@ ${preview}<div style="font-size:11px;letter-spacing:4px;color:#d9a93f">YOUR CERT
 <table role="presentation" cellspacing="0" cellpadding="0" align="center" style="margin:0 auto"><tr><td bgcolor="#ffffff" style="background:#ffffff;border-radius:16px;padding:10px 12px;line-height:0;border:1px solid #d9a93f">
 <img src="cid:mvsr-logo" width="88" height="82" alt="Maturi Venkata Subba Rao Engineering College" style="display:block;border:0">
 </td></tr></table>
-<div style="margin-top:12px;font-size:13px;letter-spacing:1px;color:#e9dcc0">MATURI VENKATA SUBBA RAO ENGINEERING COLLEGE</div>
+<div style="margin-top:12px;font-size:15px;font-weight:bold;letter-spacing:4px;color:#e9dcc0">MVSREC</div>
 <div style="margin-top:4px;font-size:12px;color:#8f8676">Hyderabad</div>
 <div style="margin-top:6px;font-size:12px"><a href="https://shouryacse.com" style="color:#d9a93f;text-decoration:none">shouryacse.com</a> <span style="color:#5b5341">·</span> <a href="https://instagram.com/shourya_cse" style="color:#d9a93f;text-decoration:none">@shourya_cse</a></div>
 </td></tr></table></body></html>`,
