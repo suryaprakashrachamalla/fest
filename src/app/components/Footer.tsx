@@ -174,6 +174,14 @@ export default function Footer() {
           <a href="#contact">Contact</a>
         </div>
       </div>
+
+      <p className="footer-credit">
+        Designed &amp; developed by{" "}
+        <a href="https://github.com/suryaprakashrachamalla" target="_blank" rel="author noreferrer">
+          Surya Prakash R
+        </a>{" "}
+        · Technical Team, Shourya Website
+      </p>
     </footer>
   )
 }

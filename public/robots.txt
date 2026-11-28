@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Disallow: /dashboard
+Disallow: /event-analytics
+Disallow: /login
+Disallow: /signup
+
+Sitemap: https://shouryacse.com/sitemap.xml

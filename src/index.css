@@ -1750,6 +1750,27 @@ input {
   opacity: 1;
 }
 
+.footer-credit {
+  margin: 28px 0 0;
+  padding-top: 20px;
+  border-top: 1px solid rgb(255 255 255 / 10%);
+  color: rgb(255 255 255 / 50%);
+  font-family: "DM Mono", monospace;
+  font-size: clamp(12px, 0.85vw, 14px);
+  letter-spacing: 0.04em;
+  text-align: center;
+}
+
+.footer-credit a {
+  color: #e8ddc4;
+  font-weight: 600;
+  transition: color 180ms ease;
+}
+
+.footer-credit a:hover {
+  color: #ffffff;
+}
+
 /* Event detail */
 .event-page {
   background: #f0eee6;
