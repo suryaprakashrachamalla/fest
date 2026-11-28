@@ -177,7 +177,7 @@ export default function Footer() {
 
       <p className="footer-credit">
         Designed &amp; developed by{" "}
-        <a href="https://github.com/suryaprakashrachamalla" target="_blank" rel="author noreferrer">
+        <a href="https://suryaprakashrachamalla.github.io/" target="_blank" rel="author">
           Surya Prakash Rachamalla
         </a>{" "}
         · Technical Team, Shourya Website
