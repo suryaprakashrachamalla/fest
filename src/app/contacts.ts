@@ -22,9 +22,7 @@ export type PhoneContact = { name: string; phone: string }
 
 // Shown as "Name · 83090 12359"; dialled as +91XXXXXXXXXX.
 export const festivalContacts: PhoneContact[] = [
-  { name: "Aniketh", phone: "8309012359" },
-  { name: "Surya Prakash", phone: "8247859699" },
-  { name: "Zeshaan", phone: "7981084902" },
+  { name: "Surya Prakash Rachamalla", phone: "8247859699" },
 ]
 
 export function telHref(phone: string) {

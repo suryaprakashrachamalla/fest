@@ -5029,7 +5029,8 @@ html {
 /* Festival coordinators in the Get in touch section: tap to call. */
 .contact-phones {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(0, 380px));
+  justify-content: center;
   gap: 12px;
   width: 100%;
   margin: -16px 0 40px;
