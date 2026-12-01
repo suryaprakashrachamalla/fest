@@ -180,7 +180,7 @@ export default function Footer() {
         <a href="https://suryaprakashrachamalla.github.io/" target="_blank" rel="author">
           Surya Prakash Rachamalla
         </a>{" "}
-        · Technical Team, Shourya Website · <a href="/credits.html">Credits</a>
+        · Technical Team, Shourya Website
       </p>
     </footer>
   )
